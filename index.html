@@ -373,7 +373,8 @@
 
   var msgsEl = document.getElementById("msgs");
   var inputEl = document.getElementById("input");
-  var state = { step:"idle", service:null, doctor:null, day:null, time:null, busy:false, booking:null, editingId:null };
+  var state = { step:"idle", service:null, doctor:null, day:null, time:null, busy:false, booking:null, editingId:null,
+                presetDay:null, period:null, explicitTimeMin:null, handoff:false };
 
   function fmtPrice(n){ return n.toLocaleString("en-US") + " د.ع"; }
   function nowTime(){
@@ -625,12 +626,14 @@
       {label:"👨‍⚕️ منو الأطباء؟", action:function(){ showDoctors(); }},
       {label:"🕙 شنو الدوام؟", action:function(){ showHours(); }},
       {label:"📍 وين العنوان؟", action:function(){ showAddress(); }},
-      {label:"😖 عندي ألم بسنّي", action:function(){ showPain(); }}
+      {label:"😖 عندي ألم بسنّي", action:function(){ showPain(); }},
+      {label:"🧑 أحچي ويا موظف", action:function(){ showHuman(); }}
     ]);
   }
 
   function welcome(){
-    state = { step:"idle", service:null, doctor:null, day:null, time:null, busy:false, booking:null, editingId:null };
+    state = { step:"idle", service:null, doctor:null, day:null, time:null, busy:false, booking:null, editingId:null,
+              presetDay:null, period:null, explicitTimeMin:null, handoff:false };
     msgsEl.innerHTML = "";
     botSay("هلا بيك بعيادة الابتسامة لطب الأسنان 🦷\nأني مساعد العيادة، أكدر أجاوبك عن الأسعار والدوام والأطباء، وأحجزلك موعد بنفس المحادثة.\n\nشلون أكدر أساعدك اليوم؟", mainChips);
   }
@@ -643,6 +646,45 @@
       addChips([
         {label:"📅 احجز موعد", solid:true, action:function(){ startBooking(); }},
         {label:"رجوع للقائمة", action:function(){ botSay("تمام، شنو تريد بعد؟", mainChips); }}
+      ]);
+    });
+  }
+
+  function servicesText(){
+    var lines = SERVICES.map(function(s){
+      return "• " + s.name + " — " + (s.from ? "يبدأ من " : "") + fmtPrice(s.price) +
+             " (" + s.mins + " دقيقة)";
+    }).join("\n");
+    return "خدماتنا:\n" + lines;
+  }
+
+  function showServices(){
+    botSay(servicesText() + "\n\nتريد تحجز خدمة معينة لو تعرف تفاصيل أكثر؟", function(){
+      addChips([
+        {label:"📅 احجز موعد", solid:true, action:function(){ startBooking(); }},
+        {label:"💰 كل الأسعار", action:function(){ showPrices(); }},
+        {label:"رجوع للقائمة", action:function(){ botSay("تمام، شنو تريد بعد؟", mainChips); }}
+      ]);
+    });
+  }
+
+  function humanText(){
+    return "طلبك للتحويل وصلني هنا بالتجربة 🧑\n" +
+      "بالنسخة الحقيقية تتحول المحادثة فوراً لموظف الاستقبال، ويتوقف الرد الآلي حتى يرد عليك الموظف بنفسه.\n" +
+      "أما هاي نسخة عرض تجريبية، فماكو موظف حقيقي متصل هسه وما وصلت رسالتك لشخص حقيقي.\n" +
+      "أكدر أكمل أساعدك هنا بالحجز والأسعار حتى ما يضيع طلبك.";
+  }
+
+  function showHuman(){
+    state.handoff = true;
+    botSay(humanText(), function(){
+      addChips([
+        {label:"أكمل ويا المساعد", solid:true, action:function(){
+          state.handoff = false;
+          botSay("تمام، رجعنا للمساعد. شنو تريد تسوي؟", mainChips);
+        }},
+        {label:"📅 احجز موعد", action:function(){ startBooking(); }},
+        {label:"💰 شكد الأسعار؟", action:function(){ showPrices(); }}
       ]);
     });
   }
@@ -688,11 +730,15 @@
   }
 
   /* ===== الحجز ===== */
-  function startBooking(serviceId, doctorId){
+  function startBooking(serviceId, doctorId, preset){
     state.service = serviceId ? serviceById(serviceId) : null;
     state.doctor = doctorId ? doctorById(doctorId) : null;
     state.day = null; state.time = null; state.editingId = null;
-    if(state.service && state.doctor){ askDay(); return; }
+    state.presetDay = (preset && preset.day) ? preset.day : null;
+    state.period = (preset && preset.period) ? preset.period : null;
+    state.explicitTimeMin = (preset && typeof preset.explicitTimeMin === "number")
+      ? preset.explicitTimeMin : null;
+    if(state.service && state.doctor){ proceedAfterDoctor(); return; }
     if(state.service){ askDoctor(); return; }
     if(state.doctor){
       botSay("تمام، الحجز ويا " + state.doctor.name + " (" + state.doctor.spec + ").\nشنو الخدمة اللي تريدها؟", askServiceChips);
@@ -706,7 +752,8 @@
     state.step = "service";
     var items = SERVICES.map(function(s){
       return {label:s.icon + " " + s.name, hint:fmtPrice(s.price), action:function(){
-        state.service = s; askDoctor();
+        state.service = s;
+        if(state.doctor) proceedAfterDoctor(); else askDoctor();
       }};
     });
     items.push({label:"✖ إلغاء الحجز", action:function(){ cancelBooking(); }});
@@ -720,10 +767,10 @@
       var items = DOCTORS.map(function(d){
         var rec = d.id === s.doctor;
         return {label:d.name, hint: rec ? "الأنسب لهاي الخدمة" : d.spec, solid:rec, action:function(){
-          state.doctor = d; askDay();
+          state.doctor = d; proceedAfterDoctor();
         }};
       });
-      items.push({label:"أي طبيب متاح", action:function(){ state.doctor = null; askDay(); }});
+      items.push({label:"أي طبيب متاح", action:function(){ state.doctor = null; proceedAfterDoctor(); }});
       items.push({label:"رجوع", action:function(){ startBooking(); }});
       addChips(items);
     });
@@ -751,6 +798,35 @@
     return out;
   }
 
+  /* اليوم/الوقت الملتقط من كلام المريض يكمّل الحجز بدل ما يعيد سؤاله */
+  function proceedAfterDoctor(){
+    if(state.presetDay){
+      state.day = state.presetDay;
+      proceedExplicitOrTime();
+    } else {
+      askDay();
+    }
+  }
+
+  function proceedExplicitOrTime(){
+    if(typeof state.explicitTimeMin !== "number"){ askTime(); return; }
+    var wanted = state.explicitTimeMin;
+    state.explicitTimeMin = null;
+    var v = validateBooking({
+      serviceId: state.service.id,
+      doctorId: state.doctor ? state.doctor.id : null,
+      dateKey: state.day.dateKey,
+      startMin: wanted
+    }, state.editingId);
+    if(v.ok){
+      state.time = {startMin:v.startMin, endMin:v.endMin, label:fmtTime(v.startMin)};
+      askConfirm();
+      return;
+    }
+    botSay("الوقت اللي طلبته (" + fmtTime(wanted) + ") ما يتوفر: " + v.message +
+           "\nهاي الأوقات المتاحة بنفس اليوم:", askTime);
+  }
+
   function askDay(){
     state.step = "day";
     var who = state.doctor ? "ويا " + state.doctor.name : "ويا أول طبيب متاح";
@@ -762,7 +838,7 @@
         if(day.closed){
           return {label: day.label + " — عطلة", disabled:true, action:function(){}};
         }
-        return {label:day.label, action:function(){ state.day = day; askTime(); }};
+        return {label:day.label, action:function(){ state.day = day; proceedExplicitOrTime(); }};
       });
       if(state.editingId){
         items.push({label:"✖ إلغاء التعديل", action:function(){ abortEdit(); }});
@@ -777,6 +853,20 @@
     state.step = "time";
     var slots = generateSlots(state.service.id,
       state.doctor ? state.doctor.id : null, state.day.dateKey, state.editingId);
+    var periodNote = "";
+    if(state.period && slots.length){
+      var range = periodRange(state.period);
+      var filtered = slots.filter(function(s){
+        return s.startMin >= range[0] && s.startMin < range[1];
+      });
+      if(filtered.length){
+        slots = filtered;
+        periodNote = " بفترة " + periodLabel(state.period);
+      } else {
+        periodNote = " (ما بقى وقت بفترة " + periodLabel(state.period) +
+                     "، فهاي باقي أوقات اليوم)";
+      }
+    }
     if(!slots.length){
       botSay(state.day.label + " ما بقى بيه أوقات متاحة لـ«" + state.service.name +
              "» (" + state.service.mins + " دقيقة) ضمن الدوام " + CONFIG.hoursLabel +
@@ -790,7 +880,7 @@
       });
       return;
     }
-    botSay(state.day.label + "، هاي الأوقات المتاحة (الدوام " + CONFIG.hoursLabel +
+    botSay(state.day.label + "، هاي الأوقات المتاحة" + periodNote + " (الدوام " + CONFIG.hoursLabel +
            "، والجلسة " + state.service.mins + " دقيقة):", function(){
       var items = slots.map(function(slot){
         return {label: slot.label, action:function(){
@@ -891,6 +981,7 @@
     var wasEditing = !!state.editingId;
     state.booking = res.booking;
     state.editingId = null;
+    state.presetDay = null; state.period = null; state.explicitTimeMin = null;
     state.step = "done";
     botSay((wasEditing ? "تم ✅ تعدّل موعدك التجريبي:\n" : "تم ✅ انثبّت موعدك التجريبي:\n") +
            bookingSummary(res.booking) +
@@ -964,84 +1055,798 @@
   function cancelBooking(){
     state.step = "idle"; state.service = null; state.doctor = null;
     state.day = null; state.time = null; state.editingId = null;
+    state.presetDay = null; state.period = null; state.explicitTimeMin = null;
     botSay("تمام، لغينا الحجز. شنو تريد تسوي بعد؟", mainChips);
   }
 
-  /* ===== فهم الرسائل الحرة ===== */
-  function has(text, words){
-    for(var i=0;i<words.length;i++) if(text.indexOf(words[i]) !== -1) return true;
+  /* ===== فهم الرسائل الحرة =====
+     منهج الإصلاح (نفس منهج النسخة الداخلية):
+     1) مطابقة على حدود الكلمات بعد تجريد اللواصق، مو بحث جزئي داخل
+        الكلمة — «المتوفرة» و«الموجودة» ما تفعّل «ألم».
+     2) كل النيات تُكتشف مستقلة وتُجمع، والتحية ما تبتلع بقية الرسالة.
+     3) النفي يُفحص بسياقه لكل ذكر («ما عندي ألم»، «مو موجوع») فيُلغي
+        تلك النية وحدها دون غيرها.
+     4) اليوم والفترة والوقت الصريح يُلتقط من الكلام ويُتحقق منه
+        فعلياً ضد الدوام والعطلة والحجوزات قبل عرضه أو تثبيته. */
+
+  function normalizeText(raw){
+    var t = String(raw || "");
+    t = t.replace(/[٠-٩]/g, function(c){ return String("٠١٢٣٤٥٦٧٨٩".indexOf(c)); });
+    t = t.replace(/[ً-ٰٟ]/g, "");            /* تشكيل */
+    t = t.replace(/ـ/g, "");                          /* تطويل */
+    t = t.replace(/[إأآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي")
+         .replace(/ؤ/g, "و").replace(/ئ/g, "ي")
+         .replace(/چ/g, "ج").replace(/گ/g, "ك")
+         .replace(/پ/g, "ب").replace(/ڤ/g, "ف");
+    t = t.replace(/[؟?.,،؛:!؛()«»"“”'’\/\\|_-]+/g, " ");
+    return t.replace(/\s+/g, " ").trim();
+  }
+
+  function collapseRepeats(w){
+    return w.replace(/(.)\1+/g, "$1");
+  }
+
+  /* صور الكلمة بعد تجريد اللواصق الشائعة: ال/و/ف/بال/لل من الأمام،
+     وضمائر مثل كم/نا/ني/ي/ه من الخلف، وحرف المضارعة. المساواة على
+     إحدى هاي الصور فقط — لا احتواء جزئي. */
+  function tokenVariants(token){
+    var set = {}, queue = [token];
+    set[token] = true;
+    var prefixes = ["وال","بال","كال","فال","لل","ال","و","ف"];
+    var suffixes = ["كم","هم","ها","نا","ني","ين","ات","ون","ي","ك","ه"];
+    while(queue.length){
+      var w = queue.shift();
+      var i, v;
+      for(i=0;i<prefixes.length;i++){
+        if(w.indexOf(prefixes[i]) === 0 && w.length - prefixes[i].length >= 3){
+          v = w.slice(prefixes[i].length);
+          if(!set[v]){ set[v] = true; queue.push(v); }
+        }
+      }
+      for(i=0;i<suffixes.length;i++){
+        if(w.length - suffixes[i].length >= 3 &&
+           w.slice(w.length - suffixes[i].length) === suffixes[i]){
+          v = w.slice(0, w.length - suffixes[i].length);
+          if(!set[v]){ set[v] = true; queue.push(v); }
+        }
+      }
+      if(w.length >= 4 && "اتين".indexOf(w.charAt(0)) !== -1){
+        v = w.slice(1);
+        if(!set[v]){ set[v] = true; queue.push(v); }
+      }
+      if(w.length >= 4 && w.slice(w.length - 2) === "تي"){
+        v = w.slice(0, w.length - 2) + "ه";       /* حشوتي ← حشوه */
+        if(!set[v]){ set[v] = true; queue.push(v); }
+      }
+      v = collapseRepeats(w);                      /* وجعع ← وجع */
+      if(v.length >= 3 && !set[v]){ set[v] = true; queue.push(v); }
+    }
+    return set;
+  }
+
+  /* مسافة تحرير مع تبديل حرفين متجاورين (خطأ إملائي واحد) */
+  function editDistance(a, b){
+    var m = a.length, n = b.length, i, j;
+    var d = [];
+    for(i=0;i<=m;i++){ d.push([i]); }
+    for(j=1;j<=n;j++){ d[0].push(j); }
+    for(i=1;i<=m;i++){
+      for(j=1;j<=n;j++){
+        var cost = a.charAt(i-1) === b.charAt(j-1) ? 0 : 1;
+        d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + cost);
+        if(i > 1 && j > 1 && a.charAt(i-1) === b.charAt(j-2) && a.charAt(i-2) === b.charAt(j-1)){
+          d[i][j] = Math.min(d[i][j], d[i-2][j-2] + 1);
+        }
+      }
+    }
+    return d[m][n];
+  }
+
+  /* التسامح الإملائي مقيّد بقائمة كلمات آمنة حتى لا تتحول كلمة مشابهة
+     («موجود»/«سلامة») إلى نية خاطئة. */
+  var FUZZY_OK = {};
+  /* أفعال قصيرة مثل أحجز/أحشي/كشف خارج القائمة عمداً: «أحچي» تبعد
+     حرفاً واحداً عنها وكانت ستفعّل حجزاً وحشوة خطأً. */
+  ["شكد","اسعار","حشوه","تسوس","باجر","موعد","خدمات","تنظيف",
+   "تبييض","تقويم","زيركون","زراعه","موظف","متوفر","اوقات","عنوان","اطباء",
+   "استشاره"].forEach(function(w){ FUZZY_OK[w] = true; });
+  var FUZZY_BLOCK = { "مواعيد":true, "موجود":true, "موجوده":true, "سلامه":true };
+
+  function tokenMatches(token, word){
+    if(word === "سلام" && (token === "سلامه" || token === "السلامه")) return false;
+    var variants = tokenVariants(token);
+    if(variants[word]) return true;
+    if(!FUZZY_OK[word] || FUZZY_BLOCK[token]) return false;
+    for(var v in variants){
+      if(FUZZY_BLOCK[v]) continue;
+      if(Math.abs(v.length - word.length) <= 1 && v.length >= 3 &&
+         editDistance(v, word) <= 1) return true;
+    }
     return false;
   }
-  function findService(text){
-    var map = [
-      ["check",  ["كشف","فحص","استشار"]],
-      ["clean",  ["تنظيف","تكلس","تلميع"]],
-      ["fill",   ["حشو","حشوة"]],
-      ["root",   ["جذور","عصب"]],
-      ["pull",   ["قلع","خلع","اقلع","أقلع"]],
-      ["white",  ["تبييض","بياض"]],
-      ["ortho",  ["تقويم"]],
-      ["zircon", ["زيركون","زركون","تاج"]],
-      ["implant",["زراع","زرع"]]
+
+  function mentionIndices(tokens, words){
+    var out = [];
+    for(var i=0;i<tokens.length;i++){
+      for(var j=0;j<words.length;j++){
+        if(tokenMatches(tokens[i], words[j])){ out.push(i); break; }
+      }
+    }
+    return out;
+  }
+
+  function phraseIndices(tokens, phrase){
+    var words = phrase.split(" "), out = [];
+    for(var i=0;i + words.length <= tokens.length;i++){
+      var ok = true;
+      for(var j=0;j<words.length;j++){
+        if(!tokenMatches(tokens[i+j], words[j])){ ok = false; break; }
+      }
+      if(ok) out.push(i);
+    }
+    return out;
+  }
+
+  function hasWords(tokens, words){ return mentionIndices(tokens, words).length > 0; }
+  function hasPhrase(tokens, phrase){ return phraseIndices(tokens, phrase).length > 0; }
+
+  var NEGATORS = ["ما","مو","ماكو","لا","ولا","بدون","بلا","ليس","مافي"];
+  var NEG_MIDDLE = ["عندي","عندك","عنده","اريد","اكدر","بي","فيه","كلش","اي","عاد"];
+
+  /* النفي يلغي الذكر القريب منه فقط: «ما عندي ألم» و«مو موجوع» و
+     «ما أريد أحجز» منفية، أما «ما عندي ألم وأريد أحجز» فالحجز قائم. */
+  function isNegatedMention(tokens, idx){
+    var i, w;
+    for(i=idx-1;i>=0 && i>=idx-3;i--){
+      w = tokens[i];
+      if(w === "بس" || w === "لكن") return false;
+      if(NEGATORS.indexOf(w) !== -1){
+        var dist = idx - i;
+        if(dist === 1) return true;
+        if(dist === 2 && NEG_MIDDLE.indexOf(tokens[i+1]) !== -1) return true;
+        if(dist === 3 && tokens[i+1] === "عندي") return true;
+        return false;
+      }
+    }
+    /* «ألم ما عندي» */
+    if(tokens[idx+1] === "ما" && tokens[idx+2] === "عندي") return true;
+    return false;
+  }
+
+  function activeMentions(tokens, words, phrases){
+    var idxs = mentionIndices(tokens, words || []);
+    (phrases || []).forEach(function(p){
+      idxs = idxs.concat(phraseIndices(tokens, p));
+    });
+    var active = [], negated = [];
+    idxs.forEach(function(i){
+      if(isNegatedMention(tokens, i)) negated.push(i); else active.push(i);
+    });
+    return {active:active, negated:negated};
+  }
+
+  var SERVICE_WORDS = [
+    ["check",  ["كشف","فحص","استشاره","تشخيص"]],
+    ["clean",  ["تنظيف","تكلس","تلميع","جير"]],
+    ["fill",   ["حشوه","حشو","احشي","حشي"]],
+    ["root",   ["عصب","جذور"]],
+    ["pull",   ["قلع","خلع"]],
+    ["white",  ["تبييض","بياض"]],
+    ["ortho",  ["تقويم"]],
+    ["zircon", ["زيركون","زركون","تاج","تلبيسه"]],
+    ["implant",["زراعه","زرع","زرعه"]]
+  ];
+
+  function findServices(tokens){
+    var found = [];
+    SERVICE_WORDS.forEach(function(pair){
+      var idxs = mentionIndices(tokens, pair[1]);
+      if(idxs.length) found.push({id:pair[0], at:idxs[0]});
+    });
+    found.sort(function(a,b){ return a.at - b.at; });
+    return found.map(function(f){ return serviceById(f.id); });
+  }
+
+  function findDoctorMention(tokens){
+    var names = [
+      ["ahmed", ["احمد","الشمري","شمري"]],
+      ["sara",  ["ساره","العبيدي","عبيدي"]],
+      ["ali",   ["الحيدري","حيدري"]]
     ];
-    for(var i=0;i<map.length;i++) if(has(text, map[i][1])) return serviceById(map[i][0]);
+    for(var i=0;i<names.length;i++){
+      if(hasWords(tokens, names[i][1])) return doctorById(names[i][0]);
+    }
+    /* «دكتور علي» فقط — «علي» وحدها حرف جر بعد التطبيع */
+    if(hasPhrase(tokens, "دكتور علي") || hasPhrase(tokens, "طبيب علي")){
+      return doctorById("ali");
+    }
     return null;
   }
 
+  function periodRange(period){
+    if(period === "morning") return [0, 12*60];
+    if(period === "noon") return [12*60, CONFIG.openMin];
+    if(period === "afternoon") return [CONFIG.openMin, 18*60];
+    return [18*60, CONFIG.closeMin];           /* evening */
+  }
+  function periodLabel(period){
+    return {morning:"الصبح", noon:"الظهر", afternoon:"العصر", evening:"بالليل"}[period] || "";
+  }
+
+  function dayObjFromDate(d, offset){
+    var dd = new Date(d); dd.setHours(0,0,0,0);
+    return {
+      label: dayLabel(dd),
+      dateKey: dateKeyOf(dd),
+      closed: dd.getDay() === CONFIG.closedWeekday,
+      offset: offset
+    };
+  }
+
+  function extractDay(tokens){
+    var today = new Date(); today.setHours(0,0,0,0);
+    function after(n){
+      var d = new Date(today); d.setDate(d.getDate() + n);
+      return dayObjFromDate(d, n);
+    }
+    if(hasPhrase(tokens, "بعد باجر") || hasPhrase(tokens, "بعد غد")) return after(2);
+    if(hasWords(tokens, ["باجر","غدا","غد"])) return after(1);
+    var weekdays = [
+      [0,["الاحد","احد"]],[1,["الاثنين","اثنين"]],[2,["الثلاثاء","ثلاثاء"]],
+      [3,["الاربعاء","اربعاء"]],[4,["الخميس","خميس"]],[5,["الجمعه","جمعه"]],
+      [6,["السبت","سبت"]]
+    ];
+    for(var i=0;i<weekdays.length;i++){
+      if(hasWords(tokens, weekdays[i][1])){
+        var diff = (weekdays[i][0] - today.getDay() + 7) % 7;
+        return after(diff);
+      }
+    }
+    if(hasWords(tokens, ["اليوم","هسه","الان","حاليا"])) return after(0);
+    return null;
+  }
+
+  function extractPeriod(tokens){
+    if(hasPhrase(tokens, "بعد الظهر") || hasPhrase(tokens, "بعد الضهر")) return "afternoon";
+    if(hasWords(tokens, ["عصر","العصر","عصرا"])) return "afternoon";
+    if(hasWords(tokens, ["صبح","الصبح","صباح","صباحا","الفجر"])) return "morning";
+    if(hasWords(tokens, ["ظهر","الظهر","ضهر","الضهر","ظهرا"])) return "noon";
+    if(hasWords(tokens, ["ليل","بالليل","مساء","مسا","المسا","مغرب","المغرب"])) return "evening";
+    return null;
+  }
+
+  var HOUR_WORDS = {
+    "وحده":1,"واحد":1,"اثنين":2,"ثنين":2,"ثلاثه":3,"اربعه":4,"خمسه":5,
+    "سته":6,"سبعه":7,"ثمانيه":8,"تسعه":9,"عشره":10,"احدعش":11,"اثنعش":12
+  };
+
+  function extractExplicitTime(tokens, period){
+    for(var i=0;i<tokens.length;i++){
+      var hour = null;
+      if(/^\d{1,2}$/.test(tokens[i])) hour = parseInt(tokens[i], 10);
+      else if(HOUR_WORDS[tokens[i]] && tokens[i] !== "واحد") hour = HOUR_WORDS[tokens[i]];
+      else if(tokens[i] === "واحد" && tokens[i-1] === "ساعه") hour = 1;
+      if(hour === null || hour < 1 || hour > 23) continue;
+      var prev = tokens[i-1], next = tokens[i+1], next2 = tokens[i+2];
+      var anchored = prev === "ساعه" || prev === "الساعه" ||
+        next === "ونص" || next === "وربع" ||
+        (next && ["عصر","العصر","صبح","الصبح","ليل","بالليل","مساء","ظهر","الظهر"].indexOf(next) !== -1);
+      if(!anchored) continue;
+      var mins = 0;
+      if(next === "ونص") mins = 30;
+      else if(next === "وربع") mins = 15;
+      else if(next === "الا" && next2 === "ربع"){ hour -= 1; mins = 45; }
+      var h24;
+      if(hour > 12) h24 = hour;
+      else if(period === "morning") h24 = hour % 12;
+      else if(period === "noon") h24 = hour === 12 ? 12 : hour + 12;
+      else if(period === "afternoon" || period === "evening") h24 = hour % 12 + 12;
+      else if(hour >= 4 && hour <= 9) h24 = hour + 12;   /* ضمن دوام العيادة */
+      else h24 = hour;
+      return h24 * 60 + mins;
+    }
+    return null;
+  }
+
+  function analyzeMessage(raw){
+    var text = normalizeText(raw);
+    var tokens = text ? text.split(" ") : [];
+
+    var greeting = hasWords(tokens, ["مرحبا","هلا","هلو","اهلا","سلام"]) ||
+      hasPhrase(tokens, "السلام عليكم") || hasPhrase(tokens, "صباح الخير") ||
+      hasPhrase(tokens, "مساء الخير");
+    var thanks = hasWords(tokens, ["شكرا","ممنون","تسلم","مشكور"]);
+
+    var painM = activeMentions(tokens, ["الم","وجع","موجوع","يولم","تولم","حساسيه"]);
+    var emergM = activeMentions(tokens,
+      ["تورم","متورم","انتفاخ","منتفخ","نزيف","نزف","دم","انكسر","كسر","مكسور",
+       "خراج","صديد","التهاب","حراره","حمي"]);
+    var painIntensifier = hasWords(tokens, ["شديد","شديده","قوي","قويه"]) ||
+      hasPhrase(tokens, "ما ينحمل") || hasPhrase(tokens, "ما اكدر انام") ||
+      hasPhrase(tokens, "ما اكدر افتح");
+    var emergency = emergM.active.length > 0 ||
+      (painM.active.length > 0 && painIntensifier);
+    var pain = painM.active.length > 0 || emergency;
+    var negatedPain = painM.negated.length > 0 && painM.active.length === 0 &&
+      emergM.active.length === 0;
+
+    var price = hasWords(tokens, ["شكد","بيش","سعر","اسعار","كم","بكم","تكلف","يكلف","ثمن"]);
+    var servicesIntent = hasWords(tokens, ["خدمات","خدمه","علاجات"]) ||
+      hasPhrase(tokens, "شنو تسوون") || hasPhrase(tokens, "شنو عدكم") ||
+      hasPhrase(tokens, "شنو عندكم") || hasPhrase(tokens, "شنو تقدمون");
+
+    var bookingM = activeMentions(tokens,
+      ["احجز","حجز","موعد","اجيكم","اراجع","زياره"],
+      ["اريد اجي","اكدر اجي","اريد اراجع","احجز موعد"]);
+    var booking = bookingM.active.length > 0;
+
+    var availability = hasWords(tokens, ["متوفر","متاح","فراغ","شاغر"]) ||
+      hasPhrase(tokens, "اوقات متوفره") || hasPhrase(tokens, "اوقات متاحه") ||
+      hasPhrase(tokens, "شنو الاوقات") || hasPhrase(tokens, "يا وقت") ||
+      hasPhrase(tokens, "اكو موعد") || hasPhrase(tokens, "اقرب موعد") ||
+      hasPhrase(tokens, "متى اكدر");
+
+    var humanM = activeMentions(tokens,
+      ["موظف","موظفه","استقبال","انسان","حولني","تحويل","مسؤول"],
+      ["احجي ويا","اتكلم ويا","اكلم ويا","شخص حقيقي","خدمه العملاء"]);
+    var human = humanM.active.length > 0;
+
+    var hours = hasWords(tokens,
+      ["دوام","تفتح","تفتحون","تسدون","تغلقون","مفتوحه","مسكره"]) ||
+      hasPhrase(tokens, "ساعات الدوام") || hasPhrase(tokens, "شوكت تفتح") ||
+      hasPhrase(tokens, "يا ساعه تفتح");
+    var address = hasWords(tokens, ["عنوان","وين","موقع","مكان"]) ||
+      hasPhrase(tokens, "شلون اوصل");
+    var doctorsIntent = hasWords(tokens, ["اطباء","طبيب","دكتور","دكتوره"]) ||
+      hasPhrase(tokens, "منو يعالج");
+
+    var cancelM = activeMentions(tokens, ["الغاء","الغي","كنسل","ابطل"]);
+    var editM = activeMentions(tokens, ["تعديل","تاجيل"],
+      ["تغيير الموعد","غير الموعد","عدل الموعد"]);
+
+    var services = findServices(tokens);
+    var condition = hasWords(tokens, ["تسوس","مسوس"]) ? "caries" : null;
+    var doctor = findDoctorMention(tokens);
+    if(doctor && booking && !hasWords(tokens, ["منو","تخصص"])){
+      doctorsIntent = false;      /* ذكر الطبيب للحجز مو سؤال عن الأطباء */
+    }
+
+    var day = extractDay(tokens);
+    var period = extractPeriod(tokens);
+    var explicitTimeMin = extractExplicitTime(tokens, period);
+
+    var intents = [];
+    if(greeting) intents.push("greeting");
+    if(emergency) intents.push("emergency");
+    else if(pain) intents.push("pain");
+    if(human) intents.push("human");
+    if(price) intents.push("price");
+    if(servicesIntent) intents.push("services");
+    if(availability) intents.push("availability");
+    if(booking) intents.push("booking");
+    if(hours) intents.push("hours");
+    if(address) intents.push("address");
+    if(doctorsIntent) intents.push("doctors");
+    if(cancelM.active.length) intents.push("cancel");
+    if(editM.active.length) intents.push("edit");
+    if(thanks) intents.push("thanks");
+
+    return {
+      text:text, tokens:tokens, intents:intents,
+      greeting:greeting, thanks:thanks,
+      pain:pain, emergency:emergency, negatedPain:negatedPain,
+      price:price, servicesIntent:servicesIntent,
+      booking:booking, availability:availability, human:human,
+      hours:hours, address:address, doctorsIntent:doctorsIntent,
+      cancel:cancelM.active.length > 0, edit:editM.active.length > 0,
+      services:services, condition:condition, doctor:doctor,
+      day:day, period:period, explicitTimeMin:explicitTimeMin
+    };
+  }
+
+  /* واجهة فحص لفهم اللغة، مثل واجهة فحص الحجز */
+  window.ClinicDemoNLU = {
+    analyze: function(raw){
+      var a = analyzeMessage(raw);
+      return {
+        intents:a.intents,
+        services:a.services.map(function(s){ return s.id; }),
+        doctor:a.doctor ? a.doctor.id : null,
+        day:a.day ? {dateKey:a.day.dateKey, label:a.day.label, closed:a.day.closed} : null,
+        period:a.period, explicitTimeMin:a.explicitTimeMin,
+        negatedPain:a.negatedPain, condition:a.condition
+      };
+    },
+    normalize: normalizeText
+  };
+
+  function nextWorkingDayObj(fromOffset){
+    var d = new Date(); d.setHours(0,0,0,0);
+    d.setDate(d.getDate() + (fromOffset || 0));
+    var guard = 0;
+    while(d.getDay() === CONFIG.closedWeekday && guard++ < 8){
+      d.setDate(d.getDate() + 1);
+    }
+    var today = new Date(); today.setHours(0,0,0,0);
+    return dayObjFromDate(d, Math.round((d - today) / 86400000));
+  }
+
+  function defaultAvailabilityDay(serviceId){
+    var today = dayObjFromDate(new Date(), 0);
+    if(!today.closed && generateSlots(serviceId, null, today.dateKey).length){
+      return today;
+    }
+    return nextWorkingDayObj(1);
+  }
+
+  function slotLabels(slots){
+    var labels = slots.slice(0, 10).map(function(s){ return s.label; }).join("، ");
+    if(slots.length > 10) labels += "، وأوقات ثانية";
+    return labels;
+  }
+
+  /* جواب التوفر مع التحقق الفعلي: عطلة/خارج الدوام/وقت ماضٍ/تعارض
+     كلها تنكشف هنا وينعرض البديل الحقيقي بدل تأكيد وهمي. */
+  function availabilityAnswer(service, day, period, explicitTimeMin, doctorId){
+    var svc = service || serviceById("check");
+    var assumed = !service;
+    var targetDay = day || defaultAvailabilityDay(svc.id);
+
+    function slotsFor(d, per){
+      var all = generateSlots(svc.id, doctorId || null, d.dateKey);
+      if(!per) return all;
+      var range = periodRange(per);
+      return all.filter(function(s){ return s.startMin >= range[0] && s.startMin < range[1]; });
+    }
+    function describe(d, per, slots){
+      return "الأوقات المتوفرة لـ«" + svc.name + "» " + d.label +
+        (per ? " بفترة " + periodLabel(per) : "") + ": " + slotLabels(slots) + ".";
+    }
+
+    if(targetDay.closed){
+      var alt = nextWorkingDayObj(targetDay.offset + 1);
+      var altSlots = slotsFor(alt, period === "morning" || period === "noon" ? "afternoon" : period);
+      return {
+        invalid:"closed_day", day:alt, period:(period === "morning" || period === "noon") ? "afternoon" : period,
+        slots:altSlots, service:svc,
+        text:"يوم " + WEEKDAYS[parseDateKey(targetDay.dateKey).getDay()] +
+          " عطلة العيادة، ما نكدر نحجز بيه. الدوام " + CONFIG.daysLabel + "، " + CONFIG.hoursLabel + ".\n" +
+          (altSlots.length ? "أقرب بديل: " + describe(alt, null, altSlots) : "")
+      };
+    }
+
+    if(period === "morning" || period === "noon"){
+      var pmSlots = slotsFor(targetDay, "afternoon").concat(slotsFor(targetDay, "evening"));
+      return {
+        invalid:"outside_hours", day:targetDay, period:null,
+        slots:pmSlots, service:svc,
+        text:"العيادة ما تداوم " + periodLabel(period) + "؛ الدوام " + CONFIG.hoursLabel +
+          " بس، فما أكو مواعيد " + periodLabel(period) + ".\n" +
+          (pmSlots.length
+            ? "بنفس اليوم (" + targetDay.label + ") هاي أوقات «" + svc.name + "» المتوفرة: " +
+              slotLabels(pmSlots) + "."
+            : "و" + targetDay.label + " ما بقى بيه أوقات، جرّب يوم ثاني.")
+      };
+    }
+
+    if(typeof explicitTimeMin === "number"){
+      var v = validateBooking({
+        serviceId:svc.id, doctorId:doctorId || null,
+        dateKey:targetDay.dateKey, startMin:explicitTimeMin
+      }, null);
+      if(!v.ok){
+        var altSlots2 = slotsFor(targetDay, period);
+        if(!altSlots2.length) altSlots2 = slotsFor(targetDay, null);
+        return {
+          invalid:v.reason, day:targetDay, period:period,
+          slots:altSlots2, service:svc,
+          text:"الساعة " + fmtTime(explicitTimeMin) + " " + targetDay.label +
+            " ما تتوفر: " + v.message + "\n" +
+            (altSlots2.length ? describe(targetDay, period, altSlots2)
+                              : "وما بقى أوقات بهذا اليوم، جرّب يوم ثاني.")
+        };
+      }
+      return {
+        invalid:null, day:targetDay, period:period, service:svc,
+        slots:[{startMin:v.startMin, endMin:v.endMin, label:fmtTime(v.startMin)}],
+        text:"إي، الساعة " + fmtTime(explicitTimeMin) + " " + targetDay.label +
+          " متوفرة لـ«" + svc.name + "» ضمن الدوام."
+      };
+    }
+
+    var slots = slotsFor(targetDay, period);
+    if(!slots.length){
+      var anySlots = slotsFor(targetDay, null);
+      if(anySlots.length && period){
+        return {
+          invalid:null, day:targetDay, period:null, slots:anySlots, service:svc,
+          text:"ما بقى وقت بفترة " + periodLabel(period) + " " + targetDay.label +
+            " لـ«" + svc.name + "»، بس هاي باقي أوقات اليوم: " + slotLabels(anySlots) + "."
+        };
+      }
+      var nextDay = nextWorkingDayObj(targetDay.offset + 1);
+      var nextSlots = slotsFor(nextDay, period);
+      return {
+        invalid:"no_slots", day:nextDay, period:period, slots:nextSlots, service:svc,
+        text:targetDay.label + " ما بقى بيه أوقات متاحة لـ«" + svc.name + "» ضمن الدوام " +
+          CONFIG.hoursLabel + ".\n" +
+          (nextSlots.length ? "أقرب بديل: " + describe(nextDay, period, nextSlots) : "")
+      };
+    }
+    return {
+      invalid:null, day:targetDay, period:period, slots:slots, service:svc,
+      text:(assumed ? "الأوقات تختلف حسب الخدمة، فهاي أوقات الكشف كمثال. " : "") +
+        describe(targetDay, period, slots)
+    };
+  }
+
+  function offerSlotChips(ans, doctorId){
+    var items = ans.slots.slice(0, 8).map(function(slot){
+      return {label:"📅 " + slot.label, action:function(){
+        state.service = ans.service;
+        state.doctor = doctorId ? doctorById(doctorId) : null;
+        state.day = ans.day;
+        state.time = slot;
+        state.presetDay = null; state.period = null; state.explicitTimeMin = null;
+        state.editingId = null;
+        askConfirm();
+      }};
+    });
+    items.push({label:"اختيار طبيب أولاً", action:function(){
+      startBooking(ans.service.id, doctorId || null,
+        {day:ans.day, period:ans.period});
+    }});
+    items.push({label:"رجوع للقائمة", action:function(){
+      botSay("تمام، شنو تريد بعد؟", mainChips);
+    }});
+    addChips(items);
+  }
+
+  function pricePart(services){
+    return services.map(function(s){
+      return "سعر «" + s.name + "» " + (s.from ? "يبدأ من " : "") + fmtPrice(s.price) +
+             "، والجلسة تاخذ تقريباً " + s.mins + " دقيقة.";
+    }).join("\n");
+  }
+
   function handleFreeText(raw){
-    var text = raw.trim();
+    var text = String(raw || "").trim();
     if(!text) return;
     addBubble(text, "user");
-    var t = text.replace(/[إأآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي");
+    var a = analyzeMessage(text);
+    var svc = a.services.length ? a.services[0] : null;
+    var effectiveSvc = svc || (a.condition === "caries" ? serviceById("fill") : null);
 
-    if(has(t, ["الغاء","إلغاء","الغي","كنسل"])){
-      if(state.booking && state.booking.status === "confirmed" && !state.editingId &&
-         (state.step === "done" || state.step === "idle")){ askCancelConfirmed(); return; }
-      if(state.editingId){ abortEdit(); return; }
-      if(state.step !== "idle"){ cancelBooking(); return; }
-    }
-    if(has(t, ["تعديل","عدل","تغيير الموعد","غير الموعد","تاجيل","تأجيل"]) &&
-       state.booking && state.booking.status === "confirmed" && !state.editingId){
-      startEdit(); return;
-    }
-    if(has(t, ["مرحبا","هلا","سلام","صباح","مساء"])){
-      botSay("هلا وغلا بيك 🌿 شلون أكدر أساعدك اليوم؟", mainChips); return;
-    }
-    if(has(t, ["شكرا","ممنون","تسلم"])){
-      botSay("العفو، هذا واجبنا 🌿 تريد شي ثاني؟", mainChips); return;
-    }
-    if(has(t, ["الم","وجع","يوجع","يؤلم","تورم","نزيف","طوارئ","انكسر"])){
-      showPain(); return;
-    }
-    var svc = findService(t);
-    if(svc && has(t, ["سعر","شكد","كم","بكم","كلف"])){
-      botSay("سعر «" + svc.name + "» " + (svc.from ? "يبدأ من " : "") + fmtPrice(svc.price) +
-             "، والجلسة تاخذ تقريباً " + svc.mins + " دقيقة.\nتريد أحجزلك موعد؟", function(){
-        addChips([
-          {label:"📅 احجز " + svc.name, solid:true, action:function(){ startBooking(svc.id); }},
-          {label:"كل الأسعار", action:function(){ showPrices(); }},
-          {label:"رجوع للقائمة", action:function(){ botSay("تمام، شنو تريد بعد؟", mainChips); }}
-        ]);
-      });
+    /* إلغاء/تعديل حجز قائم يبقى له مساره، دون إسقاط طلب الموظف */
+    if(a.cancel && state.booking && state.booking.status === "confirmed" &&
+       !state.editingId && (state.step === "done" || state.step === "idle")){
+      if(a.human){
+        state.handoff = true;
+        botSay(humanText() + "\n\nونكمل طلب الإلغاء هنا بالتجربة:", askCancelConfirmed);
+      } else {
+        askCancelConfirmed();
+      }
       return;
     }
-    if(has(t, ["سعر","اسعار","شكد","بكم"])){ showPrices(); return; }
-    if(has(t, ["دوام","ساعات","تفتح","تغلق","مسكر","مفتوح"])){ showHours(); return; }
-    if(has(t, ["عنوان","وين","مكان","موقع"])){ showAddress(); return; }
-    if(has(t, ["طبيب","دكتور","اطباء","دكتوره"])){ showDoctors(); return; }
-    if(has(t, ["حجز","موعد","احجز","اريد اجي"])){
-      startBooking(svc ? svc.id : null); return;
-    }
-    if(svc){
-      botSay("«" + svc.name + "» متوفرة عندنا بسعر " + (svc.from ? "يبدأ من " : "") + fmtPrice(svc.price) + ".\nتريد تحجز موعد إلها؟", function(){
-        addChips([
-          {label:"📅 احجز " + svc.name, solid:true, action:function(){ startBooking(svc.id); }},
-          {label:"رجوع للقائمة", action:function(){ botSay("تمام، شنو تريد بعد؟", mainChips); }}
-        ]);
-      });
+    if(a.edit && state.booking && state.booking.status === "confirmed" && !state.editingId){
+      if(a.human){
+        state.handoff = true;
+        botSay(humanText() + "\n\nونكمل طلب التعديل هنا بالتجربة:", startEdit);
+      } else {
+        startEdit();
+      }
       return;
     }
-    botSay("وصلتني رسالتك 👍\nبالنسخة الحقيقية أجاوب عن أسئلة عيادتك من بياناتها نفسها. هنا بالتجربة أكدر أساعدك بالحجز والأسعار والأطباء والدوام والعنوان — اختر من الأزرار أو اسألني بصيغة ثانية.", mainChips);
+    if(a.cancel && state.editingId){ abortEdit(); return; }
+    if(a.cancel && state.step !== "idle" && state.step !== "done"){ cancelBooking(); return; }
+
+    /* سياق خطوة الحجز الحالية: جواب حر بدل الضغط على زر */
+    if(state.step === "service" && svc && !a.price && !a.human){
+      state.service = svc;
+      if(state.doctor) proceedAfterDoctor(); else askDoctor();
+      return;
+    }
+    if(state.step === "doctor" && a.doctor && !a.human){
+      state.doctor = a.doctor;
+      proceedAfterDoctor();
+      return;
+    }
+    if(state.step === "day" && a.day && !a.human){
+      if(a.day.closed){
+        botSay("يوم " + WEEKDAYS[parseDateKey(a.day.dateKey).getDay()] +
+               " عطلة العيادة، ما نكدر نحجز بيه. اختر يوم ثاني:", function(){
+          state.step = "idle"; askDay();
+        });
+        return;
+      }
+      state.day = a.day;
+      if(a.period) state.period = a.period;
+      if(typeof a.explicitTimeMin === "number") state.explicitTimeMin = a.explicitTimeMin;
+      proceedExplicitOrTime();
+      return;
+    }
+    if(state.step === "time" && typeof a.explicitTimeMin === "number" && !a.human){
+      state.explicitTimeMin = a.explicitTimeMin;
+      proceedExplicitOrTime();
+      return;
+    }
+
+    var hasIntent = a.intents.length > 0 || !!svc || !!a.condition;
+    if(!hasIntent){
+      if(state.handoff){
+        botSay("أني بعدني المساعد التجريبي هنا — ماكو موظف حقيقي متصل بهاي النسخة حتى يرد عليك.\nأكدر أساعدك بالحجز والأسعار والخدمات والدوام، اختر أو اسألني بصيغة ثانية.", mainChips);
+      } else {
+        botSay("وصلتني رسالتك 👍\nبالنسخة الحقيقية أجاوب عن أسئلة عيادتك من بياناتها نفسها. هنا بالتجربة أكدر أساعدك بالحجز والأسعار والخدمات والأطباء والدوام والعنوان، وأحوّلك لموظف بالنسخة الحقيقية — اختر من الأزرار أو اسألني بصيغة ثانية.", mainChips);
+      }
+      return;
+    }
+
+    /* تحية/شكر فقط */
+    var onlyGreeting = a.greeting && a.intents.length === 1 && !svc && !a.condition;
+    var onlyThanks = a.thanks && a.intents.length === 1 && !svc && !a.condition;
+    if(onlyGreeting){
+      botSay("هلا وغلا بيك 🌿 شلون أكدر أساعدك اليوم؟", mainChips);
+      return;
+    }
+    if(onlyThanks){
+      botSay("العفو، هذا واجبنا 🌿 تريد شي ثاني؟", mainChips);
+      return;
+    }
+
+    /* ===== تجميع جواب يغطي كل النيات دون إسقاط أي طلب ===== */
+    var parts = [];
+    if(a.greeting) parts.push("وعليكم السلام وهلا بيك 🌿");
+    if(a.thanks && !a.greeting) parts.push("العفو 🌿");
+
+    if(a.emergency){
+      parts.push("سلامتك، ما تشوف شر 🙏\n" +
+        "هاي أعراض تحتاج تقييم سريع، وما أكدر أشخّصها من المحادثة. " +
+        "إذا النزيف ما يوقف، أو التورّم يزيد بسرعة، أو أكو صعوبة بالتنفس أو البلع أو فتح الفم، " +
+        "توجّه لأقرب طوارئ فوراً ولا تنتظر الموعد.");
+    } else if(a.pain){
+      parts.push("سلامتك، ما تشوف شر 🙏\n" +
+        "الألم يحتاج فحص حتى نعرف سببه، وما أكدر أشخّص من المحادثة. " +
+        "إذا صار الألم ما ينحمل أو ظهر تورّم أو نزيف، توجّه لأقرب طوارئ ولا تنتظر.");
+    }
+    if(a.negatedPain){
+      parts.push("تمام، فهمت إنو ما عندك ألم.");
+    }
+    if(a.human){
+      state.handoff = true;
+      parts.push(humanText());
+    }
+    if(a.condition === "caries"){
+      parts.push("التسوس يحتاج فحص حتى يتأكد الطبيب إذا الحشوة تكفي أو السن يحتاج علاج أعمق.");
+    }
+    if(a.servicesIntent){
+      parts.push(servicesText());
+    }
+    if(a.price){
+      if(a.services.length){
+        parts.push(pricePart(a.services));
+      } else if(effectiveSvc){
+        parts.push(pricePart([effectiveSvc]));
+      } else {
+        parts.push("هاي أسعارنا:\n" + SERVICES.map(function(s){
+          return "• " + s.name + ": " + (s.from ? "يبدأ من " : "") + fmtPrice(s.price);
+        }).join("\n"));
+      }
+    }
+    if(a.doctorsIntent){
+      parts.push("أطباؤنا:\n" + DOCTORS.map(function(d){
+        return "• " + d.name + " — " + d.spec + "\n   دوامه: " + d.days;
+      }).join("\n"));
+    }
+    if(a.hours){
+      parts.push("دوام العيادة من السبت للخميس، من 4 العصر لحد 9 بالليل، والجمعة عطلة. " +
+                 "بس أني موجود هنا 24 ساعة للحجز والاستفسار.");
+    }
+    if(a.address){
+      parts.push("عنواننا: بغداد – المنصور، شارع 14 رمضان. (عنوان تجريبي لأن الصفحة للعرض فقط)");
+    }
+
+    /* التوفر/اليوم/الوقت: يتحقق فعلياً قبل أي وعد */
+    var wantsWhen = a.availability || a.booking || a.pain || a.emergency;
+    var ans = null;
+    if(wantsWhen && (a.availability || a.day || a.period ||
+                     typeof a.explicitTimeMin === "number")){
+      ans = availabilityAnswer(
+        effectiveSvc || (a.pain || a.emergency ? serviceById("check") : null),
+        a.day, a.period, a.explicitTimeMin,
+        a.doctor ? a.doctor.id : null);
+      parts.push(ans.text);
+    }
+
+    var bookingSvc = effectiveSvc ||
+      ((a.pain || a.emergency) ? serviceById("check") : null);
+    var preset = {
+      day: ans ? ans.day : ((a.booking || a.availability || a.pain) ? a.day : null),
+      period: ans ? ans.period : ((a.booking || a.availability || a.pain) ? a.period : null),
+      explicitTimeMin: (!ans && a.booking && typeof a.explicitTimeMin === "number")
+        ? a.explicitTimeMin : null
+    };
+
+    if(a.booking && !ans){
+      var captured = [];
+      if(bookingSvc) captured.push("«" + bookingSvc.name + "»");
+      if(a.doctor) captured.push("ويا " + a.doctor.name);
+      if(a.day) captured.push(a.day.label);
+      if(a.period) captured.push("فترة " + periodLabel(a.period));
+      parts.push("تمام، نبدي الحجز" +
+        (captured.length ? " — أخذت من كلامك: " + captured.join("، ") : "") + ".");
+    }
+    if(!parts.length && svc){
+      parts.push("«" + svc.name + "» متوفرة عندنا بسعر " +
+        (svc.from ? "يبدأ من " : "") + fmtPrice(svc.price) +
+        "، والجلسة " + svc.mins + " دقيقة.");
+    }
+    if(!parts.length && a.condition === "caries"){
+      parts.push("الأفضل تحجز كشف حتى يفحص الطبيب السن ويحدد العلاج.");
+    }
+
+    var reply = parts.join("\n\n");
+
+    botSay(reply, function(){
+      /* الحجز والتوفر: نكمل المسار بدل الاكتفاء بجواب نصي */
+      if(ans && ans.slots.length && (a.availability || a.booking)){
+        offerSlotChips(ans, a.doctor ? a.doctor.id : null);
+        return;
+      }
+      if(a.booking){
+        startBooking(bookingSvc ? bookingSvc.id : null,
+                     a.doctor ? a.doctor.id : null, preset);
+        return;
+      }
+      if(a.pain || a.emergency){
+        addChips([
+          {label:"📅 احجز أقرب كشف", solid:true, action:function(){
+            startBooking("check", null, preset);
+          }},
+          {label:"🧑 أحچي ويا موظف", action:function(){ showHuman(); }},
+          {label:"رجوع للقائمة", action:function(){
+            botSay("تمام، شنو تريد بعد؟", mainChips);
+          }}
+        ]);
+        return;
+      }
+      if(a.human && !a.price && !a.servicesIntent && !a.hours &&
+         !a.address && !a.doctorsIntent && !a.availability){
+        addChips([
+          {label:"أكمل ويا المساعد", solid:true, action:function(){
+            state.handoff = false;
+            botSay("تمام، رجعنا للمساعد. شنو تريد تسوي؟", mainChips);
+          }},
+          {label:"📅 احجز موعد", action:function(){ startBooking(); }},
+          {label:"💰 شكد الأسعار؟", action:function(){ showPrices(); }}
+        ]);
+        return;
+      }
+      var items = [];
+      if(effectiveSvc){
+        items.push({label:"📅 احجز " + effectiveSvc.name, solid:true, action:function(){
+          startBooking(effectiveSvc.id, a.doctor ? a.doctor.id : null, preset);
+        }});
+        if(a.condition === "caries" && effectiveSvc.id !== "check"){
+          items.push({label:"🔍 احجز كشف أولاً", action:function(){
+            startBooking("check", null, preset);
+          }});
+        }
+      } else {
+        items.push({label:"📅 احجز موعد", solid:true, action:function(){
+          startBooking(null, a.doctor ? a.doctor.id : null, preset);
+        }});
+      }
+      if(!a.servicesIntent){
+        items.push({label:"🦷 شنو الخدمات؟", action:function(){ showServices(); }});
+      }
+      if(!a.price){
+        items.push({label:"💰 كل الأسعار", action:function(){ showPrices(); }});
+      }
+      items.push({label:"رجوع للقائمة", action:function(){
+        botSay("تمام، شنو تريد بعد؟", mainChips);
+      }});
+      addChips(items);
+    });
   }
 
   document.getElementById("composer").addEventListener("submit", function(e){
